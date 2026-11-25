@@ -42,6 +42,7 @@ AVAILABLE_MODELS = {
     # --- DeepSeek ---
     "DeepSeek Chat": "deepseek-chat",
     "DeepSeek Reasoner": "deepseek-reasoner",
+    "DeepSeek V4.1 Flash": "deepseek-v4.1-flash",
 
     # --- xAI ---
     "Grok 3": "grok-3",
