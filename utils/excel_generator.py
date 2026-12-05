@@ -64,6 +64,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.utils import get_column_letter
 
 from config import EXCEL_TEMPLATE
+from utils.normalizer import render_characteristic
 
 
 class ResponseParsingError(Exception):
@@ -239,12 +240,34 @@ def _extract_json_block(raw_text: str) -> str:
 
 
 def _normalize_list(raw_value) -> list[str]:
-    """Приводит значение list-колонки к списку непустых строк."""
+    """
+    Приводит значение list-колонки к списку непустых строк.
+
+    Штатный путь — строки, уже отрендеренные нормализатором в ai_client.
+    Объект характеристики {"name", "value", "unit"} тоже принимается
+    (страховка для ручных вызовов и старых данных): он рендерится в строку.
+    """
     if raw_value is None:
         return []
+    if isinstance(raw_value, dict):
+        text = render_characteristic(raw_value)
+        return [text] if text else []
     if isinstance(raw_value, list):
-        return [str(v) for v in raw_value if v is not None and str(v).strip() != ""]
-    text = str(raw_value).strip()
+        result: list[str] = []
+        for value in raw_value:
+            if value is None:
+                continue
+            if isinstance(value, (dict, str)):
+                text = render_characteristic(value)
+            else:
+                text = str(value).strip()
+            if text:
+                result.append(text)
+        return result
+    if isinstance(raw_value, str):
+        text = render_characteristic(raw_value)
+    else:
+        text = str(raw_value).strip()
     return [text] if text else []
 
 
