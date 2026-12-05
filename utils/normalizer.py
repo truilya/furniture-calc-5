@@ -1,34 +1,36 @@
 # utils/normalizer.py
 """
-Детерминированная канонизация технических характеристик позиций.
+Сборка характеристик позиции в единый вид БЕЗ искажения исходных данных.
 
 На батче модель возвращает характеристики структурно:
 
-    {"name": "Высота", "value": "850", "unit": "мм"}
+    {"name": "Высота секции", "value": "850", "unit": "мм"}
 
-Этот модуль приводит названия, значения и единицы к единому виду и
-гарантирует одинаковый формат строки в итоговом документе независимо
-от модели, номера батча и формата исходной таблицы:
+Модуль собирает из этого итоговую строку:
 
-    "Высота: 850 мм"
+    "Высота секции: 850 мм"
+
+Главное правило: названия и порядок характеристик НЕ меняются. В ТЗ одна и
+та же характеристика может называться по-разному («Высота изделия»,
+«Высота секции», «H»), и переименование меняет смысл; кроме того, перестановка
+строк не даёт построчно сверить результат с оригинальным документом.
+Поэтому здесь нет ни таблицы синонимов, ни сортировки, ни дедупликации.
 
 Что нормализуется:
-    * названия — синонимы («Высота изделия», «габаритная высота», «H»)
-      сводятся к каноническим («Высота»), первая буква — заглавная,
-      из названия убирается единица измерения («Высота, мм» -> «Высота»);
-    * единицы — синонимы и опечатки («мм.», «миллиметры», «mm», «кв.м»)
-      сводятся к каноническим («мм», «м²»); «см» переводится в «мм»;
-    * дублирование — если единица стоит и в значении, и в поле unit,
-      из значения она убирается; если единица только в значении,
-      она переносится в поле unit;
-    * дубликаты характеристик внутри позиции отбрасываются;
-    * порядок строк одинаков во всех позициях: габариты -> материал ->
-      цвет -> комплектность -> остальные (в порядке появления).
+    * единицы — только написание: «мм.», «миллиметры», «mm» -> «мм»,
+      «кв.м» -> «м²»; значения при этом НЕ пересчитываются,
+      «170 см» не превращается в «1700 мм»;
+    * дублирование единицы — если она стоит и в value, и в unit,
+      из значения убирается; если только в value — переносится в unit
+      (итоговая строка от этого не меняется);
+    * markdown-обвязка, лишние пробелы, маркеры пустой ячейки («—», «-»)
+      и точка в конце — убираются;
+    * название очищается от markdown и хвостового двоеточия,
+      регистр и формулировка сохраняются как в ТЗ.
 
 Функции:
     normalize_characteristics(raw)  — список объектов/строк -> канонические объекты
-                                      {"name", "value", "unit"} (названия, единицы,
-                                      порядок, дедупликация);
+                                      {"name", "value", "unit"} в исходном порядке;
     render_characteristic(attr)     — объект/строка -> итоговая строка для Excel;
     characteristics_to_lines(raw)   — сразу список строк для DataFrame/JSON.
 """
@@ -46,19 +48,27 @@ _SPACES_RE = re.compile(r"[\s\u00a0]+")
 _MARKDOWN_RE = re.compile(r"`{1,3}|\*{2,3}|_{2,3}")
 _NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
 
+# Строка, целиком состоящая из такого маркера, — пустая ячейка таблицы.
+_EMPTY_MARKERS = {"-", "—", "–", "−", "•", "·", ":", ";", ".", "..."}
+
 
 def _key(text: Any) -> str:
-    """Нормализованный ключ для сравнения названий/единиц (регистр, ё, пунктуация)."""
+    """Нормализованный ключ для сравнения единиц (регистр, ё, пунктуация)."""
     flat = _MARKDOWN_RE.sub("", str(text)).replace("ё", "е").replace("Ё", "Е")
     flat = _SPACES_RE.sub(" ", flat).strip().lower()
     return flat.strip(" .,:;—-–")
 
 
 def _clean_text(text: Any) -> str:
-    """Убирает markdown, лишние пробелы, маркеры списков и точку в конце."""
+    """
+    Убирает markdown, лишние пробелы, маркеры списков и точку в конце.
+    Дефис/минус в начале значения не трогает: «-10» и «— 850» остаются как есть.
+    """
     result = _MARKDOWN_RE.sub("", str(text))
     result = _SPACES_RE.sub(" ", result).strip()
-    result = result.lstrip("•·–—-:; ").strip()
+    result = result.lstrip("•·:; ").strip()
+    if result in _EMPTY_MARKERS:
+        return ""
     return result.rstrip(" .")
 
 
@@ -73,49 +83,16 @@ def _clean_value(raw: Any) -> str:
     return _clean_text(raw)
 
 
-# ---------------------------------------------------------------------------
-# Канонические наименования и порядок характеристик
-# ---------------------------------------------------------------------------
-# Порядок строк одинаков во всех позициях: габариты -> материал -> цвет ->
-# комплектность -> остальные (в порядке появления в исходной таблице).
-_CANONICAL_ORDER = ("Высота", "Ширина", "Глубина", "Материал", "Цвет", "Комплектность")
-_ORDER_INDEX = {_key(name): index for index, name in enumerate(_CANONICAL_ORDER)}
+def _clean_name(raw: Any) -> str:
+    """
+    Гигиена названия БЕЗ переименования: markdown, пробелы, хвостовое двоеточие.
+    Регистр, сокращения и уточнения («Высота секции») сохраняются как в ТЗ.
+    """
+    return _clean_text(raw).rstrip(" :").strip()
 
-# Синонимы названий -> каноническое название.
-_NAME_ALIASES = {
-    # Габариты
-    "высота изделия": "Высота",
-    "габаритная высота": "Высота",
-    "высота, мм": "Высота",
-    "высота (мм)": "Высота",
-    "высота max": "Высота",
-    "макс. высота": "Высота",
-    "h": "Высота",
-    "ширина изделия": "Ширина",
-    "габаритная ширина": "Ширина",
-    "ширина, мм": "Ширина",
-    "ширина (мм)": "Ширина",
-    "макс. ширина": "Ширина",
-    "w": "Ширина",
-    "глубина изделия": "Глубина",
-    "габаритная глубина": "Глубина",
-    "глубина, мм": "Глубина",
-    "глубина (мм)": "Глубина",
-    "макс. глубина": "Глубина",
-    "d": "Глубина",
-    # Материалы и цвет
-    "материал изделия": "Материал",
-    "материал изготовления": "Материал",
-    "цвет изделия": "Цвет",
-    "цвет обивки": "Цвет",
-    "цвет каркаса": "Цвет",
-    "комплектация": "Комплектность",
-    "комплект": "Комплектность",
-}
-_ALIAS_INDEX = {_key(alias): canonical for alias, canonical in _NAME_ALIASES.items()}
 
 # ---------------------------------------------------------------------------
-# Единицы измерения
+# Единицы измерения: нормализуется только написание, значения не пересчитываются
 # ---------------------------------------------------------------------------
 _UNIT_ALIASES = {
     "мм": "мм",
@@ -172,7 +149,7 @@ _EMPTY_UNITS = {"", "-", "—", "–", "нет", "без", "null", "none", "ед
 
 
 def normalize_unit(raw: Any) -> str | None:
-    """Синоним единицы -> каноническая единица; пустое значение -> None."""
+    """Синоним единицы -> каноническое написание; пустое значение -> None."""
     if raw is None:
         return None
     text = _key(raw)
@@ -182,7 +159,7 @@ def normalize_unit(raw: Any) -> str | None:
     if canonical:
         return canonical
     # Неизвестную единицу не выбрасываем, а показываем как есть (без точки в конце).
-    fallback = _clean_text(raw).rstrip(" .")
+    fallback = _clean_text(raw)
     return fallback or None
 
 
@@ -190,6 +167,7 @@ def _detach_unit(value: str, unit: str | None) -> tuple[str, str | None]:
     """
     Убирает дублирование единицы: если значение уже заканчивается единицей
     измерения, она переносится/остаётся только в поле unit.
+    Само значение не изменяется — меняется только место хранения единицы.
     """
     value = value.rstrip()
     match = _TRAILING_UNIT_RE.search(value)
@@ -204,55 +182,11 @@ def _detach_unit(value: str, unit: str | None) -> tuple[str, str | None]:
     return cleaned, unit or inline_unit
 
 
-def _convert_cm(value: str) -> str | None:
-    """Переводит все числа значения из сантиметров в миллиметры (×10)."""
-    if not _NUM_RE.search(value):
-        return None
-
-    def repl(match: re.Match) -> str:
-        number = float(match.group(0).replace(",", ".")) * 10
-        if number.is_integer():
-            return str(int(number))
-        return f"{number:.1f}".rstrip("0").rstrip(".")
-
-    return _NUM_RE.sub(repl, value)
-
-
-def canonical_name(raw: Any) -> str:
-    """Синоним названия -> каноническое написание с заглавной буквы."""
-    text = _clean_text(raw)
-    if not text:
-        return ""
-    alias = _ALIAS_INDEX.get(_key(text))
-    if alias:
-        return alias
-    # «Высота, мм» / «Глубина (мм)» -> «Высота» / «Глубина»
-    without_unit, detached = _detach_unit(text, None)
-    if detached and without_unit:
-        alias = _ALIAS_INDEX.get(_key(without_unit))
-        text = alias or without_unit
-    text = text.rstrip(" :")
-    if not text:
-        return ""
-    return text[0].upper() + text[1:]
-
-
-def _order_bucket(name: str) -> int:
-    """Индекс группы порядка; характеристики вне списка идут последними."""
-    key = _key(name)
-    for canonical_key, index in _ORDER_INDEX.items():
-        if key == canonical_key or key.startswith(canonical_key):
-            return index
-    return len(_CANONICAL_ORDER)
-
-
 # ---------------------------------------------------------------------------
 # Приведение входа к объекту характеристики
 # ---------------------------------------------------------------------------
-_PAIR_SEP_RE = re.compile(
-    r"^\s*(?P<name>[^:—–]{2,80}?)\s*(?::|—|–| - )\s*(?P<value>.+)$",
-    re.DOTALL,
-)
+_PAIR_COLON_RE = re.compile(r"^\s*(?P<name>[^:]{2,80}?)\s*:\s*(?P<value>.+)$", re.DOTALL)
+_PAIR_DASH_RE = re.compile(r"^\s*(?P<name>[^:—–]{2,80}?)\s*(?:—|–| - )\s*(?P<value>.+)$", re.DOTALL)
 
 
 def _first(mapping: dict, candidates: tuple[str, ...]) -> Any:
@@ -267,15 +201,19 @@ def _first(mapping: dict, candidates: tuple[str, ...]) -> Any:
 
 
 def _split_pair(text: str) -> tuple[str, str, str | None]:
-    """«Наименование: значение» -> (наименование, значение, unit=None)."""
-    match = _PAIR_SEP_RE.match(text)
-    if not match:
-        return "", text, None
-    return match.group("name"), match.group("value"), None
+    """
+    «Наименование: значение» -> (наименование, значение, unit=None).
+    Двоеточие в приоритете: тогда тире внутри названия не сбивает разбор.
+    """
+    for pattern in (_PAIR_COLON_RE, _PAIR_DASH_RE):
+        match = pattern.match(text)
+        if match:
+            return match.group("name"), match.group("value"), None
+    return "", text, None
 
 
 def _coerce_attribute(source: Any) -> dict[str, str | None] | None:
-    """Объект/строка характеристики -> канонический объект {"name", "value", "unit"}."""
+    """Объект/строка характеристики -> объект {"name", "value", "unit"} без переименования."""
     raw_unit: Any = None
     if isinstance(source, dict):
         raw_name = _first(source, ("name", "characteristic", "наименование", "показатель"))
@@ -286,16 +224,12 @@ def _coerce_attribute(source: Any) -> dict[str, str | None] | None:
     else:
         return None
 
-    name = canonical_name(raw_name)
+    name = _clean_name(raw_name)
     value = _clean_value(raw_value)
     unit = normalize_unit(raw_unit)
 
     if value:
         value, unit = _detach_unit(value, unit)
-        if unit and _key(unit) == "см":
-            converted = _convert_cm(value)
-            if converted is not None:
-                value, unit = converted, "мм"
 
     if not name and not value:
         return None
@@ -322,31 +256,17 @@ def _as_list(raw: Any) -> list[Any]:
 # ---------------------------------------------------------------------------
 def normalize_characteristics(raw: Any) -> list[dict[str, str | None]]:
     """
-    Приводит характеристики позиции к каноническому виду.
+    Приводит характеристики позиции к объектам {"name", "value", "unit"}.
 
-    Принимает список объектов {"name", "value", "unit"}, список строк
-    «Наименование: значение» (терпимо к ответам старых промптов) или одну строку.
-    Возвращает список канонических объектов в едином порядке, без дубликатов.
+    Принимает список объектов, список строк «Наименование: значение»
+    (терпимо к ответам старых промптов) или одну строку.
+    Порядок элементов и наименования сохраняются как в ТЗ; дубликаты не удаляются.
     """
     attributes: list[dict[str, str | None]] = []
-    seen: set[tuple[str, str, str]] = set()
-
     for source in _as_list(raw):
         attribute = _coerce_attribute(source)
-        if not attribute:
-            continue
-        identity = (
-            _key(attribute["name"]),
-            _key(attribute["value"]),
-            _key(attribute.get("unit") or ""),
-        )
-        if identity in seen:
-            continue
-        seen.add(identity)
-        attributes.append(attribute)
-
-    # sorted() устойчив: внутри одной группы сохраняется порядок появления.
-    attributes.sort(key=lambda attribute: _order_bucket(attribute["name"]))
+        if attribute:
+            attributes.append(attribute)
     return attributes
 
 
