@@ -359,7 +359,7 @@ def analyze_tz_with_ai(tz_data: str | dict, system_prompt: str, model_name: str,
     collected_items: list[dict] = []
 
     # Шаг 3: Батчевый сбор по 2 позиции за раз (чтобы избежать расфокусировки на однотипных позициях)
-    batch_size = 1 #попробую по одной позиции отдавать, а то накладывается одно на другое
+    batch_size = 2
     total_batches = (len(skeleton) + batch_size - 1) // batch_size
 
     min_spec_idx = min(target_indices)
