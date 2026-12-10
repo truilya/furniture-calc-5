@@ -7,6 +7,15 @@
 3. Проход 2 (Batch Extraction): извлекает характеристики и массив слагаемых количества
    малыми группами по 2 позиции (чтобы избежать расфокусировки на однотипных позициях),
    а итоговое количество вычисляет программно на стороне Python.
+
+Единый формат характеристик обеспечивается тремя механизмами:
+- в КАЖДЫЙ батч дословно прикладывается эталон формата (config.CHARACTERISTICS_FORMAT_REFERENCE):
+  названия и порядок строк — как в таблице ТЗ, единица измерения — отдельным полем;
+- ответ батча проверяется _validate_characteristics_payload, при нарушении модели
+  уходит сообщение-коррекция и запрос повторяется;
+- перед записью в итоговый JSON характеристики собираются в строки
+  «Наименование: значение единица» в utils/normalizer.py: наименования и порядок
+  не меняются, приводится только написание единиц.
 """
 from __future__ import annotations
 
@@ -15,7 +24,8 @@ import re
 import streamlit as st
 from openai import OpenAI, APIError, APITimeoutError
 
-from config import REQUEST_TIMEOUT, MAX_OUTPUT_TOKENS
+from config import CHARACTERISTICS_FORMAT_REFERENCE, REQUEST_TIMEOUT, MAX_OUTPUT_TOKENS
+from utils.normalizer import normalize_characteristics, render_characteristic
 
 
 class AIRequestError(Exception):
@@ -52,6 +62,70 @@ def _validate_json_structure(raw_content: str, required_key: str = "items") -> t
         return False, f"Ошибка схемы: Ключ '{required_key}' должен быть массивом."
 
     return True, json_str
+
+
+# Поля объекта характеристики, которые допускает эталон формата.
+_ALLOWED_CHARACTERISTIC_KEYS = {"name", "value", "unit"}
+# Терпимый вариант ответа старых промптов: строка «Наименование: значение».
+_CHARACTERISTIC_STRING_RE = re.compile(r"^\s*[^:—–]{2,80}\s*[:—–]\s*\S")
+
+
+def _validate_characteristics_payload(items: list[dict]) -> tuple[bool, str]:
+    """
+    Проверяет характеристики батча на соответствие эталону формата
+    (config.CHARACTERISTICS_FORMAT_REFERENCE).
+
+    Ожидается массив объектов {"name", "value", "unit"}; строки
+    «Наименование: значение» принимаются и будут разобраны нормализатором.
+    Возвращает (ok, текст проблемы для сообщения-коррекции модели).
+    """
+    problems: list[str] = []
+
+    for item in items:
+        label = item.get("source_number", "?")
+        characteristics = item.get("characteristics")
+        if characteristics is None:
+            continue
+        if not isinstance(characteristics, list):
+            problems.append(f"позиция {label}: 'characteristics' должен быть массивом")
+            continue
+
+        for position, characteristic in enumerate(characteristics, start=1):
+            where = f"позиция {label}, характеристика {position}"
+            if isinstance(characteristic, str):
+                if not _CHARACTERISTIC_STRING_RE.match(characteristic):
+                    problems.append(
+                        f"{where}: строка без «Наименование: значение» — {characteristic!r}"
+                    )
+                continue
+            if not isinstance(characteristic, dict):
+                problems.append(f"{where}: элемент должен быть объектом {{name, value, unit}}")
+                continue
+
+            unknown = sorted(set(characteristic) - _ALLOWED_CHARACTERISTIC_KEYS)
+            if unknown:
+                problems.append(f"{where}: лишние поля {unknown}")
+
+            name = characteristic.get("name")
+            value = characteristic.get("value")
+            unit = characteristic.get("unit")
+
+            if not isinstance(name, str) or not name.strip():
+                problems.append(f"{where}: пустое поле 'name'")
+            elif ":" in name:
+                problems.append(
+                    f"{where}: в 'name' не должно быть двоеточия — оно ломает формат «наименование: значение»"
+                )
+            if value is None or (isinstance(value, str) and not value.strip()):
+                problems.append(f"{where}: пустое поле 'value'")
+            if unit is not None and not isinstance(unit, str):
+                problems.append(f"{where}: 'unit' должен быть строкой или null")
+
+    if problems:
+        return False, "Характеристики не соответствуют ЭТАЛОНУ ФОРМАТА:\n- " + "\n- ".join(
+            problems[:8]
+        )
+    return True, ""
 
 
 def _verify_pages_with_ai(candidate_pages_meta: str, model_name: str) -> list[int]:
@@ -92,23 +166,37 @@ def _verify_pages_with_ai(candidate_pages_meta: str, model_name: str) -> list[in
     return []
 
 
+def _is_spec_candidate_page(page_text: str) -> bool:
+    """
+    Быстрый Python-фильтр страниц-кандидатов: парсеры отдают таблицы в HTML
+    (<table ...>), поэтому маркером табличной структуры служит тег <table
+    (и <tr — на случай страницы-продолжения без шапки), а также Markdown-строки.
+    """
+    if page_text.count("|") > 2:
+        return True
+    lowered = page_text.lower()
+    return "<table" in lowered or "<tr" in lowered or "характеристики" in lowered
+
+
 def _detect_specification_pages_pipeline(pages: list[str], model_name: str) -> list[int]:
     """
     Двухэтапный конвейер локализации:
     1. Быстрый Python-фильтр по маркерам табличной структуры.
     2. Точечный ИИ-анализ заголовков для отсечения адресных и юридических таблиц.
     """
-    candidate_indices = []
-    for idx, page_text in enumerate(pages):
-        if page_text.count("|") > 2 or "<table" in page_text.lower() or "характеристики" in page_text.lower():
-            candidate_indices.append(idx)
+    candidate_indices = [
+        idx for idx, page_text in enumerate(pages) if _is_spec_candidate_page(page_text)
+    ]
 
     if not candidate_indices:
         return []
 
     meta_lines = []
     for idx in candidate_indices:
-        preview = pages[idx][:250].replace("\n", " ").strip()
+        # HTML-разметка (<table>, <td rowspan=...>) съедает превью и мешает
+        # верификатору: показываем ему только текст страницы.
+        plain_text = " ".join(re.sub(r"<[^>]+>", " ", pages[idx]).split())
+        preview = plain_text[:250].strip()
         meta_lines.append(f"Страница {idx + 1}: {preview}...")
 
     candidate_pages_meta = "\n".join(meta_lines)
@@ -149,7 +237,12 @@ def _extract_specification_skeleton(
         "1. Новая позиция начинается ТОЛЬКО там, где есть её явный порядковый номер и наименование товара (в отдельном столбце или в объединяющей строке-заголовке).\n"
         "2. НЕ объединяй позиции с одинаковым названием, если они идут под разными порядковыми номерами (например, позиции 1, 2, 3, 4...).\n"
         "3. НЕ включай итоговые строки («Итого», «Всего»), примечания, условия доставки или гарантии.\n"
-        "4. Для каждой позиции укажи start_page (номер страницы, где она начинается) и end_page (номер страницы, где она заканчивается, включая её количество).\n\n"
+        "4. Таблицы переданы в HTML: объединённые ячейки помечены rowspan=\"N\" (ячейка растянута на N строк) "
+        "и colspan=\"N\" (на N столбцов). Название с rowspan относится ко всем накрытым строкам — это ОДНА позиция.\n"
+        "5. Если таблица на следующей странице (=== СТРАНИЦА N+1 ===) начинается без шапки, это продолжение "
+        "предыдущей таблицы, а не новая позиция.\n"
+        "6. Для каждой позиции укажи start_page (номер страницы, где она начинается) и end_page (номер страницы, "
+        "где она заканчивается, включая её количество).\n\n"
         "Верни строго JSON:\n"
         "{\n"
         "  \"skeleton\": [\n"
@@ -224,6 +317,28 @@ def _compute_exact_quantity(item: dict) -> int | float | None:
     return None
 
 
+def _finalize_batch_items(items: list[dict]) -> None:
+    """
+    Постобработка принятого батча: характеристики собираются в строки
+    «Наименование: значение единица» (utils/normalizer.py) — наименования и
+    порядок сохраняются как в ТЗ, приводится только написание единиц; количество
+    считается программно, служебные поля удаляются.
+    """
+    for item in items:
+        item["characteristics"] = [
+            line
+            for line in (
+                render_characteristic(attribute)
+                for attribute in normalize_characteristics(item.get("characteristics"))
+            )
+            if line
+        ]
+        item["quantity"] = _compute_exact_quantity(item)
+        item.pop("quantities", None)
+        item.pop("qty_note", None)
+        item.pop("source_number", None)
+
+
 def analyze_tz_with_ai(tz_data: str | dict, system_prompt: str, model_name: str, max_retries: int = 2) -> str:
     """
     Полностью автономный многошаговый ИИ-агент:
@@ -292,6 +407,9 @@ def analyze_tz_with_ai(tz_data: str | dict, system_prompt: str, model_name: str,
 
         batch_system_prompt = (
             f"{system_prompt}\n\n"
+            # Эталон формата прикладывается дословно и одинаково к каждому батчу:
+            # именно он удерживает характеристики в едином виде между проходами.
+            f"{CHARACTERISTICS_FORMAT_REFERENCE}\n\n"
             f"ЗАДАЧА ТЕКУЩЕГО ШАГА (Батч {current_batch_num} из {total_batches}):\n"
             f"Извлеки полные данные СТРОГО для следующих {len(batch)} позиций (игнорируй все остальные позиции в тексте):\n"
             f"{target_list_str}\n\n"
@@ -301,7 +419,19 @@ def analyze_tz_with_ai(tz_data: str | dict, system_prompt: str, model_name: str,
             "3. Таблица позиции может продолжаться на следующей странице (=== СТРАНИЦА N+1 ===) — обязательно дойди до самого конца этой позиции, где указано её количество (или разбивка количества по адресам/строкам).\n"
             "4. НЕ складывай числа в уме! В поле 'qty_note' кратко опиши, из каких цифр складывается количество именно для ЭТОЙ позиции, "
             "а в массив 'quantities' запиши все слагаемые количества числами (например: [8, 9, 8] или [25]). Если в позиции указаны и слагаемые по адресам, и итоговая строка по этой позиции — запиши ТОЛЬКО слагаемые ИЛИ ТОЛЬКО итог, чтобы не удвоить сумму.\n"
-            "5. Для КАЖДОЙ позиции извлекай абсолютно ВСЕ технические характеристики без сокращений (включая 'Вид товара' и др.), исключая общие условия доставки/гарантии в конце документа."
+            "5. Для КАЖДОЙ позиции извлекай абсолютно ВСЕ технические характеристики без сокращений (включая 'Вид товара' и др.), исключая общие условия доставки/гарантии в конце документа.\n"
+            "6. Характеристики оформляй СТРОГО по ЭТАЛОНУ ФОРМАТА выше: массив объектов "
+            "{\"name\", \"value\", \"unit\"}; название — дословно как в таблице ТЗ (без синонимов и сокращений), "
+            "единица измерения — только в поле 'unit', значение — без единицы; порядок строк — как в таблице ТЗ.\n"
+            "7. Таблицы переданы в формате HTML: <table><tr><td>...</td></tr></table>. Объединённые ячейки размечены "
+            "атрибутами rowspan=\"N\" (ячейка растянута на N строк вниз) и colspan=\"N\" (на N столбцов вправо). "
+            "Если в строке есть ячейка с rowspan, она относится ко ВСЕМ строкам под ней: характеристики из этих строк "
+            "принадлежат одной и той же позиции, а её название/значение из объединённой ячейки нельзя терять. "
+            "Пустая ячейка '-' означает «в этом столбце для этой строки ничего не указано», а не новую позицию.\n"
+            "8. Стык таблиц: если таблица на следующей странице или в следующей секции начинается БЕЗ шапки "
+            "(сразу со строк характеристик, с пустой шапкой или с пометкой «продолжение»), считай её прямым "
+            "продолжением предыдущей таблицы: продолжай ту же позицию, пока не встретишь следующий явный "
+            "порядковый номер и наименование."
         )
 
         correction_messages = []
@@ -327,31 +457,55 @@ def analyze_tz_with_ai(tz_data: str | dict, system_prompt: str, model_name: str,
                 continue
 
             content = response.choices[0].message.content or ""
-            is_valid, validation_result = _validate_json_structure(content, required_key="items")
+            json_ok, validation_result = _validate_json_structure(content, required_key="items")
 
-            if is_valid:
+            items_in_batch: list[dict] = []
+            format_ok = False
+            format_problem = validation_result
+
+            if json_ok:
                 batch_data = json.loads(validation_result)
-                items_in_batch = batch_data.get("items", [])
+                raw_items = batch_data.get("items")
+                if isinstance(raw_items, list):
+                    items_in_batch = [item for item in raw_items if isinstance(item, dict)]
+                    if len(items_in_batch) != len(raw_items):
+                        format_problem = "Все элементы массива 'items' должны быть объектами."
+                    elif not items_in_batch:
+                        format_problem = "Массив 'items' пуст: верни данные для всех позиций группы."
+                    else:
+                        format_ok, format_problem = _validate_characteristics_payload(items_in_batch)
+                else:
+                    format_problem = "Ключ 'items' должен быть массивом."
 
-                for item in items_in_batch:
-                    item["quantity"] = _compute_exact_quantity(item)
-                    item.pop("quantities", None)
-                    item.pop("qty_note", None)
-                    item.pop("source_number", None)
-
+            if format_ok:
+                _finalize_batch_items(items_in_batch)
                 collected_items.extend(items_in_batch)
                 batch_success = True
                 break
 
             if attempt < max_retries:
                 feedback_message = (
-                    f"Ошибка формата JSON на группе {current_batch_num}:\n{validation_result}\n\n"
-                    "Исправь ошибку структуры и выведи строго чистый JSON-объект."
+                    f"Ответ на группе {current_batch_num} не принят:\n{format_problem}\n\n"
+                    "Исправь нарушения и выведи строго чистый JSON-объект с ключом 'items'."
                 )
                 correction_messages = [
                     {"role": "assistant", "content": content[:500] + "..."},
                     {"role": "user", "content": feedback_message},
                 ]
+                continue
+
+            # Последняя попытка: JSON корректен, но формат характеристик нарушен.
+            # Терять всю группу из-за оформления нельзя — принимаем данные и
+            # приводим характеристики к эталону программно (utils/normalizer.py).
+            if items_in_batch:
+                st.warning(
+                    f"Группа {current_batch_num}: характеристики не полностью соответствуют эталону "
+                    f"({format_problem.splitlines()[0]}). Привожу их к единому формату программно."
+                )
+                _finalize_batch_items(items_in_batch)
+                collected_items.extend(items_in_batch)
+                batch_success = True
+                break
 
         if not batch_success:
             raise AIRequestError(f"Агент не смог разобрать группу позиций {current_batch_num} из-за ошибок формата.")
