@@ -36,7 +36,7 @@
       "label": "Сумма по эскизу",
       "source": "formula",
       "group": "Вариант 2",
-      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({sketch_price})),{quantity}*{sketch_price},\"\")"
+      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({sketch_price}),{sketch_price})>0),{quantity}*{sketch_price},IF(AND(ISNUMBER({quantity}),ISNUMBER({tz_price})),{quantity}*{tz_price},\"\"))"
     },
     {
       "key": "fill_status",
