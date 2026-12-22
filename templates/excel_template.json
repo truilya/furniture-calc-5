@@ -1,48 +1,127 @@
 {
   "sheet_name": "Позиции закупки",
+  "defaults": {
+    "style": {"font_size": 11},
+    "header": {"style": {"horizontal": "center", "vertical": "center", "bold": true, "wrap": true}},
+    "label": {"style": {"horizontal": "right", "bold": true}},
+    "value_cell": {"style": {"horizontal": "center", "bold": true}}
+  },
   "top_rows": [
     {
       "id": "check_count",
       "label": "общее количество из ЕИС →",
-      "input_column": "quantity"
+      "input_column": "quantity",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
     }
   ],
   "columns": [
-    {"key": "item_number", "label": "№", "source": "ai"},
-    {"key": "name", "label": "Наименование", "source": "ai", "wrap": true, "width": 30},
-    {"key": "sketch", "label": "Эскиз", "source": "manual", "width": 20},
-    {"key": "characteristics", "label": "Характеристики по ТЗ", "source": "ai", "type": "list", "item_level": false, "wrap": true, "width": 50},
-    {"key": "max_width_mm", "label": "Ширина", "source": "ai"},
-    {"key": "max_depth_mm", "label": "Глубина", "source": "ai"},
-    {"key": "max_height_mm", "label": "Высота", "source": "ai"},
-    {"key": "quantity", "label": "Количество", "source": "ai"},
+    {
+      "key": "item_number",
+      "label": "№",
+      "source": "ai",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
+    },
+    {
+      "key": "name",
+      "label": "Наименование",
+      "source": "ai",
+      "width": 30,
+      "style": {"vertical": "center", "wrap": true}
+    },
+    {
+      "key": "sketch",
+      "label": "Эскиз",
+      "source": "manual",
+      "width": 20,
+      "style": {"vertical": "center"}
+    },
+    {
+      "key": "characteristics",
+      "label": "Характеристики по ТЗ",
+      "source": "ai",
+      "type": "list",
+      "item_level": false,
+      "width": 50,
+      "style": {"vertical": "top", "wrap": true}
+    },
+    {
+      "key": "max_width_mm",
+      "label": "Ширина",
+      "source": "ai",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
+    },
+    {
+      "key": "max_depth_mm",
+      "label": "Глубина",
+      "source": "ai",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
+    },
+    {
+      "key": "max_height_mm",
+      "label": "Высота",
+      "source": "ai",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
+    },
+    {
+      "key": "quantity",
+      "label": "Количество",
+      "source": "ai",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 0}
+    },
     {
       "key": "volume",
       "label": "Объём",
       "source": "formula",
-      "formula": "=IF(AND(ISNUMBER({max_width_mm}),ISNUMBER({max_depth_mm}),ISNUMBER({max_height_mm}),ISNUMBER({quantity})),({max_width_mm}/1000)*({max_depth_mm}/1000)*({max_height_mm}/1000)*{quantity},\"\")"
+      "formula": "=IF(AND(ISNUMBER({max_width_mm}),ISNUMBER({max_depth_mm}),ISNUMBER({max_height_mm}),ISNUMBER({quantity})),({max_width_mm}/1000)*({max_depth_mm}/1000)*({max_height_mm}/1000)*{quantity},\"\")",
+      "style": {"horizontal": "center", "vertical": "center"},
+      "format": {"type": "number", "decimals": 3}
     },
-    {"key": "tz_price", "label": "Цена по ТЗ", "source": "manual", "group": "Вариант 1"},
+    {
+      "key": "tz_price",
+      "label": "Цена по ТЗ",
+      "source": "manual",
+      "group": "Вариант 1",
+      "style": {"horizontal": "right", "vertical": "center"},
+      "format": {"type": "currency", "decimals": 2}
+    },
     {
       "key": "tz_sum",
       "label": "Сумма по ТЗ",
       "source": "formula",
       "group": "Вариант 1",
-      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({tz_price})),{quantity}*{tz_price},\"\")"
+      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({tz_price})),{quantity}*{tz_price},\"\")",
+      "style": {"horizontal": "right", "vertical": "center"},
+      "format": {"type": "currency", "decimals": 2}
     },
-    {"key": "sketch_price", "label": "Цена по эскизу", "source": "manual", "group": "Вариант 2"},
+    {
+      "key": "sketch_price",
+      "label": "Цена по эскизу",
+      "source": "manual",
+      "group": "Вариант 2",
+      "style": {"horizontal": "right", "vertical": "center"},
+      "format": {"type": "currency", "decimals": 2}
+    },
     {
       "key": "sketch_sum",
       "label": "Сумма по эскизу",
       "source": "formula",
       "group": "Вариант 2",
-      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({sketch_price}),{sketch_price}>0),{quantity}*{sketch_price},IF(AND(ISNUMBER({quantity}),ISNUMBER({tz_price})),{quantity}*{tz_price},\"\"))"
+      "formula": "=IF(AND(ISNUMBER({quantity}),ISNUMBER({sketch_price}),{sketch_price}>0),{quantity}*{sketch_price},IF(AND(ISNUMBER({quantity}),ISNUMBER({tz_price})),{quantity}*{tz_price},\"\"))",
+      "style": {"horizontal": "right", "vertical": "center"},
+      "format": {"type": "currency", "decimals": 2}
     },
     {
       "key": "fill_status",
       "label": "Заполнение",
       "source": "formula",
-      "formula": "=IF(AND({tz_sum}=\"\",{sketch_sum}=\"\"),\"ПУСТО\",\"Заполнено\")"
+      "formula": "=IF(AND({tz_sum}=\"\",{sketch_sum}=\"\"),\"ПУСТО\",\"Заполнено\")",
+      "style": {"horizontal": "center", "vertical": "center"}
     }
   ],
   "footer_rows": [
@@ -51,11 +130,14 @@
       "cells": [
         {
           "column": "quantity",
-          "formula": "=IF({@check_count}=SUM({quantity:range}),\"Всё ОК\",\"Ошибка!\")"
+          "formula": "=IF({@check_count}=SUM({quantity:range}),\"Всё ОК\",\"Ошибка!\")",
+          "style": {"horizontal": "center", "vertical": "center"},
+          "format": {"type": "number", "decimals": 0}
         },
         {
           "column": "fill_status",
-          "formula": "=IF(COUNTIF({fill_status:range},\"ПУСТО\")>0,\"Внимание!!!\",\"ОКЕЙ\")"
+          "formula": "=IF(COUNTIF({fill_status:range},\"ПУСТО\")>0,\"Внимание!!!\",\"ОКЕЙ\")",
+          "style": {"horizontal": "center", "vertical": "center"}
         }
       ]
     },
@@ -66,13 +148,15 @@
           "id": "total_tz_without_delivery",
           "column": "tz_price",
           "end_column": "tz_sum",
-          "formula": "=SUM({tz_sum:range})"
+          "formula": "=SUM({tz_sum:range})",
+          "format": {"type": "currency", "decimals": 2}
         },
         {
           "id": "total_sketch_without_delivery",
           "column": "sketch_price",
           "end_column": "sketch_sum",
-          "formula": "=SUM({sketch_sum:range})"
+          "formula": "=SUM({sketch_sum:range})",
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     },
@@ -83,13 +167,16 @@
           "id": "cubic_meter_delivery_cost",
           "column": "volume",
           "end_column": "volume",
-          "input": true
+          "input": true,
+          "style": {"horizontal": "center", "vertical": "center"},
+          "format": {"type": "currency", "decimals": 2}
         },
         {
           "id": "volume_delivery_cost",
           "column": "tz_price",
           "end_column": "sketch_sum",
-          "formula": "={@cubic_meter_delivery_cost}*SUM({volume:range})"
+          "formula": "={@cubic_meter_delivery_cost}*SUM({volume:range})",
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     },
@@ -100,7 +187,8 @@
           "id": "movers_cost",
           "column": "tz_price",
           "end_column": "sketch_sum",
-          "input": true
+          "input": true,
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     },
@@ -111,7 +199,8 @@
           "id": "assembly_cost",
           "column": "tz_price",
           "end_column": "sketch_sum",
-          "input": true
+          "input": true,
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     },
@@ -122,13 +211,15 @@
           "id": "total_tz",
           "column": "tz_price",
           "end_column": "tz_sum",
-          "formula": "={@total_tz_without_delivery} + {@volume_delivery_cost} + {@movers_cost} + {@assembly_cost}"
+          "formula": "={@total_tz_without_delivery} + {@volume_delivery_cost} + {@movers_cost} + {@assembly_cost}",
+          "format": {"type": "currency", "decimals": 2}
         },
         {
           "id": "total_sketch",
           "column": "sketch_price",
           "end_column": "sketch_sum",
-          "formula": "={@total_sketch_without_delivery} + {@volume_delivery_cost} + {@movers_cost} + {@assembly_cost}"
+          "formula": "={@total_sketch_without_delivery} + {@volume_delivery_cost} + {@movers_cost} + {@assembly_cost}",
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     },
@@ -138,12 +229,14 @@
         {
           "column": "tz_price",
           "end_column": "tz_sum",
-          "input": true
+          "input": true,
+          "format": {"type": "currency", "decimals": 2}
         },
         {
           "column": "sketch_price",
           "end_column": "sketch_sum",
-          "input": true
+          "input": true,
+          "format": {"type": "currency", "decimals": 2}
         }
       ]
     }
