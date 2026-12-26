@@ -9,6 +9,10 @@
 
 Формат шаблона
 --------------
+freeze_rows   — (необяз.) сколько верхних строк листа зафиксировать при
+                прокрутке (freeze panes): целое число >= 0. Поставляемый
+                шаблон задаёт 3 — служебная строка ввода и две строки
+                шапки; 0 или отсутствие ключа — прокрутка без фиксации.
 defaults      — (необяз.) оформление по умолчанию:
                     style       — база для ВСЕХ ячеек (данные, шапка,
                                   подписи, итоги);
@@ -499,12 +503,25 @@ def _validate_defaults(defaults) -> None:
             _validate_style_block(block["style"], f"defaults.{area}.style")
 
 
+def _validate_freeze_rows(value) -> None:
+    """Проверяет корневой ключ freeze_rows: целое число строк >= 0."""
+    if value is None:
+        return
+    # bool — это тоже int, но true/false здесь бессмысленны.
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise TemplateError(
+            f"'freeze_rows' должен быть целым числом строк >= 0 "
+            f"(сколько верхних строк зафиксировать), получено {value!r}."
+        )
+
+
 def validate_template(template: dict) -> None:
     """Проверяет шаблон и бросает TemplateError с понятным текстом."""
     columns = template.get("columns")
     if not isinstance(columns, list) or not columns:
         raise TemplateError("В шаблоне нет непустого списка 'columns'.")
 
+    _validate_freeze_rows(template.get("freeze_rows"))
     _validate_defaults(template.get("defaults"))
 
     keys: list[str] = []
@@ -900,6 +917,14 @@ def dataframe_to_excel_bytes(
     wb = Workbook()
     ws = wb.active
     ws.title = (sheet_name or template.get("sheet_name") or "Лист1")[:31]
+
+    # Фиксация верхних строк: «A{N+1}» — первая прокручиваемая строка,
+    # то есть строки 1..N остаются на экране. Число строк берётся из
+    # шаблона, а не из раскладки: служебные строки и шапку можно менять
+    # независимо от того, что зафиксировано.
+    freeze_rows = template.get("freeze_rows") or 0
+    if freeze_rows:
+        ws.freeze_panes = f"A{freeze_rows + 1}"
 
     # Раскладка: top_rows, затем 2 строки шапки, затем данные, затем footer_rows.
     header_row = len(top_rows) + 1
