@@ -1,5 +1,6 @@
 {
   "sheet_name": "Позиции закупки",
+  "freeze_rows": 3,
   "defaults": {
     "style": {"font_size": 11},
     "header": {"style": {"horizontal": "center", "vertical": "center", "bold": true, "wrap": true}},
@@ -28,7 +29,7 @@
       "label": "Наименование",
       "source": "ai",
       "width": 30,
-      "style": {"vertical": "center", "wrap": true}
+      "style": {"vertical": "top", "wrap": true}
     },
     {
       "key": "sketch",

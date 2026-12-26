@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import streamlit as st
+from streamlit.delta_generator import DeltaGenerator
 
 from config import AVAILABLE_MODELS, DEFAULT_MODEL_LABEL, DEFAULT_SYSTEM_PROMPT
 from utils.parsers import get_file_metadata_and_pages, ParsingError
@@ -16,6 +17,7 @@ from utils.excel_generator import (
     dataframe_to_excel_bytes,
     ResponseParsingError,
 )
+from utils.timing import ProcessingTimer, format_duration
 
 st.set_page_config(page_title="ТЗ → Excel анализатор", page_icon="📊", layout="wide")
 
@@ -36,6 +38,7 @@ def init_session_state() -> None:
         "ai_raw_response": None,
         "result_df": None,
         "excel_bytes": None,
+        "processing_time_seconds": None,  # время последней обработки, сек (подвал страницы)
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -49,6 +52,7 @@ def reset_pipeline_state() -> None:
     st.session_state["excel_bytes"] = None
     st.session_state["processing_status"] = "idle"
     st.session_state["error_message"] = None
+    st.session_state["processing_time_seconds"] = None
 
 
 # ---------------------------------------------------------------------------
@@ -78,54 +82,132 @@ def render_sidebar() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Подвал страницы: время обработки ТЗ
+# ---------------------------------------------------------------------------
+# Подвал прижат к низу окна (position: fixed), поэтому он виден всё время
+# анализа и не уезжает вместе с прокруткой результатов. Слот создаётся
+# заранее (в main), чтобы пайплайн мог обновлять в нём отсчёт по шагам.
+_FOOTER_CSS = """
+<style>
+    .stMainBlockContainer { padding-bottom: 3.5rem; }
+    .proc-footer {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 999;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.4rem 1rem;
+        font-size: 0.85rem;
+        background: var(--background-color, #ffffff);
+        color: var(--text-color, #31333f);
+        border-top: 1px solid rgba(128, 128, 128, 0.35);
+    }
+    .proc-footer__value {
+        font-variant-numeric: tabular-nums;
+        font-weight: 600;
+    }
+</style>
+"""
+
+
+def render_footer_css() -> None:
+    """Стили подвала — один раз за rerun, вне слота (чтобы не дублировать)."""
+    st.markdown(_FOOTER_CSS, unsafe_allow_html=True)
+
+
+def render_footer(
+    slot: DeltaGenerator,
+    seconds: float | None,
+    running: bool = False,
+) -> None:
+    """
+    Подвал страницы со временем обработки.
+
+    Пока анализ идёт, показывается отсчёт на текущий момент; после
+    завершения — итоговое время (в том числе при ошибке). До первого
+    запуска подвал пуст.
+    """
+    if running:
+        label, value = "⏱ Идёт обработка", format_duration(seconds)
+    elif seconds is not None:
+        label, value = "⏱ Время обработки", format_duration(seconds)
+    else:
+        slot.empty()
+        return
+
+    slot.markdown(
+        f'<div class="proc-footer"><span>{label}:</span>'
+        f'<span class="proc-footer__value">{value}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Основной пайплайн обработки
 # ---------------------------------------------------------------------------
-def run_pipeline(uploaded_file) -> None:
+def run_pipeline(uploaded_file, footer_slot: DeltaGenerator) -> None:
     file_bytes = uploaded_file.getvalue()
     file_name = uploaded_file.name
 
-    # Если загружен новый файл — сбрасываем предыдущие результаты
-    if st.session_state["uploaded_file_name"] != file_name:
-        reset_pipeline_state()
-        st.session_state["uploaded_file_bytes"] = file_bytes
-        st.session_state["uploaded_file_name"] = file_name
+    # Секундомер считает время от нажатия «Проанализировать» до конца
+    # анализа; итог фиксируется в finally, поэтому он есть и при ошибке.
+    timer = ProcessingTimer()
+    timer.start()
+    st.session_state["processing_time_seconds"] = None
+    render_footer(footer_slot, timer.elapsed(), running=True)
 
-    # Шаг 1: извлечение текста и разбивка на страницы/секции
-    st.session_state["processing_status"] = "parsing"
     try:
-        with st.spinner("Извлекаю текст и формирую структуру документа..."):
-            # Вызываем новую агентскую функцию парсинга вместо extract_text_from_file
-            st.session_state["tz_data"] = get_file_metadata_and_pages(file_bytes, file_name)
-    except ParsingError as exc:
-        st.session_state["processing_status"] = "error"
-        st.session_state["error_message"] = str(exc)
-        return
+        # Если загружен новый файл — сбрасываем предыдущие результаты
+        if st.session_state["uploaded_file_name"] != file_name:
+            reset_pipeline_state()
+            st.session_state["uploaded_file_bytes"] = file_bytes
+            st.session_state["uploaded_file_name"] = file_name
 
-    # Шаг 2: многошаговый анализ ИИ (локализация + сбор порциями)
-    st.session_state["processing_status"] = "analyzing"
-    try:
-        with st.spinner(f"Запуск ИИ-агента с моделью «{st.session_state['selected_model']}»..."):
-            # Передаем словарь tz_data вместо плоского текста
-            raw_response = analyze_tz_with_ai(
-                tz_data=st.session_state["tz_data"],
-                system_prompt=st.session_state["system_prompt"],
-                model_name=st.session_state["selected_model"],
-            )
-            st.session_state["ai_raw_response"] = raw_response
-    except AIRequestError as exc:
-        st.session_state["processing_status"] = "error"
-        st.session_state["error_message"] = str(exc)
-        return
+        # Шаг 1: извлечение текста и разбивка на страницы/секции
+        st.session_state["processing_status"] = "parsing"
+        try:
+            with st.spinner("Извлекаю текст и формирую структуру документа..."):
+                # Вызываем новую агентскую функцию парсинга вместо extract_text_from_file
+                st.session_state["tz_data"] = get_file_metadata_and_pages(file_bytes, file_name)
+        except ParsingError as exc:
+            st.session_state["processing_status"] = "error"
+            st.session_state["error_message"] = str(exc)
+            return
+        render_footer(footer_slot, timer.elapsed(), running=True)
 
-    # Шаг 3: разбор ответа в таблицу + генерация xlsx
-    try:
-        df = parse_ai_response_to_df(st.session_state["ai_raw_response"])
-        st.session_state["result_df"] = df
-        st.session_state["excel_bytes"] = dataframe_to_excel_bytes(df)
-        st.session_state["processing_status"] = "done"
-    except ResponseParsingError as exc:
-        st.session_state["processing_status"] = "error"
-        st.session_state["error_message"] = str(exc)
+        # Шаг 2: многошаговый анализ ИИ (локализация + сбор порциями)
+        st.session_state["processing_status"] = "analyzing"
+        try:
+            with st.spinner(f"Запуск ИИ-агента с моделью «{st.session_state['selected_model']}»..."):
+                # Передаем словарь tz_data вместо плоского текста
+                raw_response = analyze_tz_with_ai(
+                    tz_data=st.session_state["tz_data"],
+                    system_prompt=st.session_state["system_prompt"],
+                    model_name=st.session_state["selected_model"],
+                )
+                st.session_state["ai_raw_response"] = raw_response
+        except AIRequestError as exc:
+            st.session_state["processing_status"] = "error"
+            st.session_state["error_message"] = str(exc)
+            return
+        render_footer(footer_slot, timer.elapsed(), running=True)
+
+        # Шаг 3: разбор ответа в таблицу + генерация xlsx
+        try:
+            df = parse_ai_response_to_df(st.session_state["ai_raw_response"])
+            st.session_state["result_df"] = df
+            st.session_state["excel_bytes"] = dataframe_to_excel_bytes(df)
+            st.session_state["processing_status"] = "done"
+        except ResponseParsingError as exc:
+            st.session_state["processing_status"] = "error"
+            st.session_state["error_message"] = str(exc)
+    finally:
+        st.session_state["processing_time_seconds"] = timer.stop()
+        render_footer(footer_slot, st.session_state["processing_time_seconds"])
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +250,10 @@ def render_result() -> None:
 def main() -> None:
     init_session_state()
     render_sidebar()
+    render_footer_css()
+    # Слот подвала создаётся до запуска анализа, чтобы пайплайн мог
+    # обновлять в нём отсчёт, а сам подвал виден всё время обработки.
+    footer_slot = st.empty()
 
     st.title("📊 Анализатор ТЗ → Excel")
     st.caption("Загрузите файл ТЗ (.pdf или .docx), выберите модель в боковой панели и получите таблицу требований.")
@@ -176,9 +262,12 @@ def main() -> None:
 
     if uploaded_file is not None:
         if st.button("🚀 Проанализировать", type="primary"):
-            run_pipeline(uploaded_file)
+            run_pipeline(uploaded_file, footer_slot)
 
     render_result()
+
+    # После перерисовки страницы подвал показывает время последней обработки.
+    render_footer(footer_slot, st.session_state["processing_time_seconds"])
 
 
 if __name__ == "__main__":

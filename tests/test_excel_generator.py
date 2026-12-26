@@ -629,5 +629,34 @@ class ShippedTemplateTest(unittest.TestCase):
         )
 
 
+class FreezePanesTest(unittest.TestCase):
+    """Фиксация верхних строк листа (корневой ключ freeze_rows)."""
+
+    def test_no_freeze_by_default(self) -> None:
+        self.assertIsNone(sheet(template()).freeze_panes)
+
+    def test_freeze_rows_from_template(self) -> None:
+        ws = sheet(template(freeze_rows=2))
+        # «A3» — прокрутка начинается с третьей строки, верхние две зафиксированы.
+        self.assertEqual(ws.freeze_panes, "A3")
+
+    def test_zero_disables_freeze(self) -> None:
+        self.assertIsNone(sheet(template(freeze_rows=0)).freeze_panes)
+
+    def test_shipped_template_freezes_three_rows(self) -> None:
+        # Служебная строка ввода (1) + две строки шапки (2, 3): данные
+        # начинаются с 4-й строки и прокручиваются.
+        ws = sheet(EXCEL_TEMPLATE)
+        self.assertEqual(ws.freeze_panes, "A4")
+        self.assertEqual(ws["H1"].value, None)   # ячейка ввода служебной строки
+        self.assertEqual(ws["A2"].value, "№")    # шапка зафиксирована
+        self.assertEqual(ws["A4"].value, 1)      # первая строка данных прокручивается
+
+    def test_bad_freeze_rows(self) -> None:
+        for bad in ("3", 2.5, -1, True):
+            with self.assertRaises(TemplateError, msg=repr(bad)):
+                validate_template(template(freeze_rows=bad))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
